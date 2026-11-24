@@ -13,6 +13,16 @@ menuconfig RUST_KUNIT_TESTS
 	  If unsure, say N.
 
 if RUST_KUNIT_TESTS
+config RUST_SRCU_TABLE_KUNIT_TEST
+	bool "KUnit tests for Rust SRCU tables" if !KUNIT_ALL_TESTS
+	default KUNIT_ALL_TESTS
+	help
+	  This option enables KUnit tests for Rust SRCU-protected object tables.
+	  These are only for development and testing, not for regular
+	  kernel use cases.
+
+	  If unsure, say N.
+
 config RUST_XARRAY_KUNIT_TEST
 	bool "KUnit tests for Rust XArray API" if !KUNIT_ALL_TESTS
 	default KUNIT_ALL_TESTS

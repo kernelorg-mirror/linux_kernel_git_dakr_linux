@@ -29,6 +29,13 @@ use core::{
 };
 use pin_init::{pin_data, pin_init, pinned_drop, PinInit};
 
+#[allow(missing_docs)]
+mod srcu;
+pub use srcu::{
+    EntryGuard,
+    SrcuTable, //
+};
+
 /// An array which efficiently maps sparse integer indices to owned objects.
 ///
 /// This is similar to a [`crate::alloc::kvec::Vec<Option<T>>`], but more efficient when there are
