@@ -13,6 +13,7 @@ use kernel::{
 };
 
 use crate::{
+    channel::Channel,
     driver::NovaDriver,
     file::FileData,
     gem::NovaObject, //
@@ -21,13 +22,26 @@ use crate::{
 const PAGE_SIZE: u64 = 0x1000;
 
 #[derive(ioctl::Type)]
+#[ioctl(domain = VmDomain<'_>)]
 pub(crate) struct Vm<'file> {
     file: Pin<&'file FileData<'file>>,
     va_size: u64,
 }
 
+#[pin_data]
+#[derive(ioctl::Domain)]
+pub(crate) struct VmDomain<'vm> {
+    #[pin]
+    pub(crate) channels: ioctl::ObjectTable<Channel<'vm>>,
+}
+
 #[ioctl::handlers(driver = NovaDriver, table = vms, handle = vm_id)]
 impl<'file> Vm<'file> {
+    #[inline]
+    pub(crate) fn va_size(&self) -> u64 {
+        self.va_size
+    }
+
     #[ioctl::create]
     fn new(file: Pin<&'file FileData<'file>>, req: &uapi::drm_nova_vm_create) -> Result<Self> {
         if req.flags != 0 || req.va_size == 0 || !req.va_size.is_multiple_of(PAGE_SIZE) {

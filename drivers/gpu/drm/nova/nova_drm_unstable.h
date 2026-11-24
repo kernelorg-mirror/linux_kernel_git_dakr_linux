@@ -213,6 +213,8 @@ struct drm_nova_vm_create {
 
 /**
  * struct drm_nova_vm_destroy - destroy a scoped software VM
+ *
+ * All channels belonging to the VM are destroyed first.
  */
 struct drm_nova_vm_destroy {
 	/** @vm_id: The identifier returned by VM_CREATE. */
@@ -246,12 +248,55 @@ struct drm_nova_vm_bind {
 	__u64 range;
 };
 
+/**
+ * struct drm_nova_channel_create - create a scoped software channel in a VM
+ *
+ * This lifetime example does not allocate a hardware channel. The channel is
+ * destroyed by CHANNEL_DESTROY or when its parent VM is destroyed, including
+ * on file close or device removal.
+ */
+struct drm_nova_channel_create {
+	/** @vm_id: The parent VM identifier returned by VM_CREATE. */
+	__u32 vm_id;
+
+	/** @channel_id: The new channel identifier, scoped to this VM. */
+	__u32 channel_id;
+};
+
+/**
+ * struct drm_nova_channel_destroy - destroy a scoped software channel
+ */
+struct drm_nova_channel_destroy {
+	/** @vm_id: The parent VM identifier returned by VM_CREATE. */
+	__u32 vm_id;
+
+	/** @channel_id: The identifier returned by CHANNEL_CREATE for this VM. */
+	__u32 channel_id;
+};
+
+/**
+ * struct drm_nova_channel_info - query a scoped software channel
+ */
+struct drm_nova_channel_info {
+	/** @vm_id: The parent VM identifier returned by VM_CREATE. */
+	__u32 vm_id;
+
+	/** @channel_id: The identifier returned by CHANNEL_CREATE for this VM. */
+	__u32 channel_id;
+
+	/** @vm_va_size: Returns the parent VM's address-space size, in bytes. */
+	__u64 vm_va_size;
+};
+
 #define DRM_NOVA_INFO			0x00
 #define DRM_NOVA_GEM_CREATE		0x01
 #define DRM_NOVA_GEM_INFO		0x02
 #define DRM_NOVA_VM_CREATE		0x03
 #define DRM_NOVA_VM_DESTROY		0x04
 #define DRM_NOVA_VM_BIND			0x05
+#define DRM_NOVA_CHANNEL_CREATE		0x06
+#define DRM_NOVA_CHANNEL_DESTROY		0x07
+#define DRM_NOVA_CHANNEL_INFO		0x08
 
 /* Note: this is an enum so that it can be resolved by Rust bindgen. */
 enum {
@@ -267,6 +312,12 @@ enum {
 						  struct drm_nova_vm_destroy),
 	DRM_IOCTL_NOVA_VM_BIND		= DRM_IOW(DRM_COMMAND_BASE + DRM_NOVA_VM_BIND,
 						  struct drm_nova_vm_bind),
+	DRM_IOCTL_NOVA_CHANNEL_CREATE	= DRM_IOWR(DRM_COMMAND_BASE + DRM_NOVA_CHANNEL_CREATE,
+						   struct drm_nova_channel_create),
+	DRM_IOCTL_NOVA_CHANNEL_DESTROY	= DRM_IOW(DRM_COMMAND_BASE + DRM_NOVA_CHANNEL_DESTROY,
+						  struct drm_nova_channel_destroy),
+	DRM_IOCTL_NOVA_CHANNEL_INFO	= DRM_IOWR(DRM_COMMAND_BASE + DRM_NOVA_CHANNEL_INFO,
+						   struct drm_nova_channel_info),
 };
 
 #if defined(__cplusplus)

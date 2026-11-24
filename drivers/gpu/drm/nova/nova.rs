@@ -2,6 +2,7 @@
 
 //! Nova DRM Driver
 
+mod channel;
 mod driver;
 mod file;
 mod gem;

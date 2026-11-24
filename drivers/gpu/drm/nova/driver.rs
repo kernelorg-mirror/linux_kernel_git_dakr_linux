@@ -15,6 +15,7 @@ use kernel::{
     sync::aref::ARef, //
 };
 
+use crate::channel::Channel;
 use crate::file::File;
 use crate::gem::NovaObject;
 use crate::vm::Vm;
@@ -104,5 +105,23 @@ impl drm::Driver for NovaDriver {
         (NOVA_VM_CREATE, drm_nova_vm_create, ioctl::AUTH | ioctl::RENDER_ALLOW, Vm::new),
         (NOVA_VM_DESTROY, drm_nova_vm_destroy, ioctl::AUTH | ioctl::RENDER_ALLOW, Vm::drop),
         (NOVA_VM_BIND, drm_nova_vm_bind, ioctl::AUTH | ioctl::RENDER_ALLOW, Vm::bind),
+        (
+            NOVA_CHANNEL_CREATE,
+            drm_nova_channel_create,
+            ioctl::AUTH | ioctl::RENDER_ALLOW,
+            Channel::new
+        ),
+        (
+            NOVA_CHANNEL_DESTROY,
+            drm_nova_channel_destroy,
+            ioctl::AUTH | ioctl::RENDER_ALLOW,
+            Channel::drop
+        ),
+        (
+            NOVA_CHANNEL_INFO,
+            drm_nova_channel_info,
+            ioctl::AUTH | ioctl::RENDER_ALLOW,
+            Channel::info
+        ),
     }
 }
