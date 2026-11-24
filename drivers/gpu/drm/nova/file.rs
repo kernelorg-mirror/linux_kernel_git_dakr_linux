@@ -6,10 +6,16 @@ use crate::driver::{
     NovaDriver, //
 };
 use crate::gem::NovaObject;
+use crate::vm::Vm;
 use kernel::{
     drm::{
         self,
         gem::BaseObject,
+        ioctl::{
+            self,
+            Objects,
+            ScopedObject, //
+        },
         Registered, //
     },
     num::casts::{
@@ -22,7 +28,33 @@ use kernel::{
     uapi,
 };
 
-pub(crate) struct File;
+#[pin_data]
+pub(crate) struct File<'reg> {
+    #[pin]
+    objects: ScopedObject<FileData<'reg>>,
+}
+
+#[derive(ioctl::Type)]
+#[ioctl(domain = FileObjects<'_>)]
+pub(crate) struct FileData<'reg> {
+    pub(crate) reg_data: &'reg DrmRegData<'reg>,
+}
+
+#[pin_data]
+#[derive(ioctl::Domain)]
+pub(crate) struct FileObjects<'file> {
+    #[pin]
+    pub(crate) vms: ioctl::ObjectTable<Vm<'file>>,
+}
+
+impl<'reg> File<'reg> {
+    pub(crate) fn with_objects<'this, R>(
+        &'this self,
+        f: impl for<'file> FnOnce(&'this Objects<'file, FileData<'reg>>) -> R,
+    ) -> R {
+        self.objects.with_objects(f)
+    }
+}
 
 /// GPU information returned to userspace.
 #[repr(transparent)]
@@ -99,18 +131,20 @@ fn write_info<T: AsBytes>(info: &mut uapi::drm_nova_info, value: T) -> Result {
     Ok(())
 }
 
-impl drm::file::DriverFile<'_> for File {
+impl<'reg> drm::file::DriverFile<'reg> for File<'reg> {
     type Driver = NovaDriver;
 
     fn open(
         _device: &NovaDevice<Registered>,
-        _reg_data: &DrmRegData<'_>,
+        reg_data: &'reg DrmRegData<'reg>,
     ) -> impl PinInit<Self, Error> {
-        Ok(Self)
+        try_pin_init!(Self {
+            objects <- ScopedObject::new(Ok(FileData { reg_data })),
+        })
     }
 }
 
-impl File {
+impl File<'_> {
     /// IOCTL: gem_create: Create a new DRM GEM object.
     pub(crate) fn gem_create(
         dev: &NovaDevice<Registered>,

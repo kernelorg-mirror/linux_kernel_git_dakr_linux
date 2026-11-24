@@ -191,9 +191,67 @@ struct drm_nova_info_gpu {
 	__u8 gpu_gid[16];
 };
 
+/**
+ * struct drm_nova_vm_create - create a scoped software VM
+ *
+ * This lifetime example does not allocate hardware page tables. The VM is
+ * destroyed by VM_DESTROY, file close, or device removal.
+ */
+struct drm_nova_vm_create {
+	/** @vm_id: The new VM identifier, scoped to this file. */
+	__u32 vm_id;
+
+	/** @flags: Reserved, must be zero. */
+	__u32 flags;
+
+	/**
+	 * @va_size: Size of the address space starting at zero, in bytes.
+	 * Must be a nonzero multiple of 4096.
+	 */
+	__u64 va_size;
+};
+
+/**
+ * struct drm_nova_vm_destroy - destroy a scoped software VM
+ */
+struct drm_nova_vm_destroy {
+	/** @vm_id: The identifier returned by VM_CREATE. */
+	__u32 vm_id;
+};
+
+/**
+ * struct drm_nova_vm_bind - validate a GEM mapping request for a VM
+ *
+ * Hardware mapping is not implemented. Valid requests return EOPNOTSUPP
+ * without installing a mapping.
+ */
+struct drm_nova_vm_bind {
+	/** @vm_id: The identifier returned by VM_CREATE. */
+	__u32 vm_id;
+
+	/** @handle: GEM object handle belonging to this file. */
+	__u32 handle;
+
+	/** @addr: Start address in the VM, aligned to 4096 bytes. */
+	__u64 addr;
+
+	/** @offset: Offset into the GEM object, aligned to 4096 bytes. */
+	__u64 offset;
+
+	/**
+	 * @range: Nonzero mapping size, aligned to 4096 bytes.
+	 * The address range must fit in the VM and the object range must fit
+	 * in the GEM object.
+	 */
+	__u64 range;
+};
+
 #define DRM_NOVA_INFO			0x00
 #define DRM_NOVA_GEM_CREATE		0x01
 #define DRM_NOVA_GEM_INFO		0x02
+#define DRM_NOVA_VM_CREATE		0x03
+#define DRM_NOVA_VM_DESTROY		0x04
+#define DRM_NOVA_VM_BIND			0x05
 
 /* Note: this is an enum so that it can be resolved by Rust bindgen. */
 enum {
@@ -203,6 +261,12 @@ enum {
 						   struct drm_nova_gem_create),
 	DRM_IOCTL_NOVA_GEM_INFO		= DRM_IOWR(DRM_COMMAND_BASE + DRM_NOVA_GEM_INFO,
 						   struct drm_nova_gem_info),
+	DRM_IOCTL_NOVA_VM_CREATE		= DRM_IOWR(DRM_COMMAND_BASE + DRM_NOVA_VM_CREATE,
+						   struct drm_nova_vm_create),
+	DRM_IOCTL_NOVA_VM_DESTROY	= DRM_IOW(DRM_COMMAND_BASE + DRM_NOVA_VM_DESTROY,
+						  struct drm_nova_vm_destroy),
+	DRM_IOCTL_NOVA_VM_BIND		= DRM_IOW(DRM_COMMAND_BASE + DRM_NOVA_VM_BIND,
+						  struct drm_nova_vm_bind),
 };
 
 #if defined(__cplusplus)

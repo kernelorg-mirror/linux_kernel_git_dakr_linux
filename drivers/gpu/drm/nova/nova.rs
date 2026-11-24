@@ -5,6 +5,7 @@
 mod driver;
 mod file;
 mod gem;
+mod vm;
 
 use crate::driver::NovaDriver;
 

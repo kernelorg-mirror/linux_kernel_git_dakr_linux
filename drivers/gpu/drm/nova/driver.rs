@@ -17,6 +17,7 @@ use kernel::{
 
 use crate::file::File;
 use crate::gem::NovaObject;
+use crate::vm::Vm;
 
 use nova_core::api::{
     NovaCoreApi,
@@ -89,7 +90,7 @@ impl auxiliary::Driver for NovaDriver {
 #[vtable]
 impl drm::Driver for NovaDriver {
     type RegistrationData<'a> = DrmRegData<'a>;
-    type File<'a> = File;
+    type File<'a> = File<'a>;
     type Object = gem::Object<NovaObject>;
     type ParentDevice<Ctx: DeviceContext> = auxiliary::Device<Ctx>;
 
@@ -100,5 +101,8 @@ impl drm::Driver for NovaDriver {
         (NOVA_INFO, drm_nova_info, ioctl::RENDER_ALLOW, File::info),
         (NOVA_GEM_CREATE, drm_nova_gem_create, ioctl::AUTH | ioctl::RENDER_ALLOW, File::gem_create),
         (NOVA_GEM_INFO, drm_nova_gem_info, ioctl::AUTH | ioctl::RENDER_ALLOW, File::gem_info),
+        (NOVA_VM_CREATE, drm_nova_vm_create, ioctl::AUTH | ioctl::RENDER_ALLOW, Vm::new),
+        (NOVA_VM_DESTROY, drm_nova_vm_destroy, ioctl::AUTH | ioctl::RENDER_ALLOW, Vm::drop),
+        (NOVA_VM_BIND, drm_nova_vm_bind, ioctl::AUTH | ioctl::RENDER_ALLOW, Vm::bind),
     }
 }
