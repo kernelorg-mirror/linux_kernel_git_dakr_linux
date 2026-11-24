@@ -8,7 +8,11 @@ use crate::{
     alloc,
     bindings,
     build_assert::build_assert,
-    error::{Error, Result},
+    error::{
+        code::EINVAL,
+        Error,
+        Result, //
+    },
     ffi::c_void,
     types::{
         ForeignOwnable,
@@ -16,7 +20,13 @@ use crate::{
         Opaque, //
     }, //
 };
-use core::{iter, marker::PhantomData, pin::Pin, ptr::NonNull};
+use core::{
+    iter,
+    marker::PhantomData,
+    ops::RangeInclusive,
+    pin::Pin,
+    ptr::NonNull, //
+};
 use pin_init::{pin_data, pin_init, pinned_drop, PinInit};
 
 /// An array which efficiently maps sparse integer indices to owned objects.
@@ -71,7 +81,10 @@ impl<T: ForeignOwnable> PinnedDrop for XArray<T> {
     fn drop(self: Pin<&mut Self>) {
         self.iter().for_each(|ptr| {
             let ptr = ptr.as_ptr();
-            // SAFETY: `ptr` came from `T::into_foreign`.
+            // SAFETY:
+            // - `ptr` came from `T::into_foreign`.
+            // - Exclusive access excludes locked borrows, and callers of `get_unlocked` must
+            //   have ended their borrows before ownership is recovered.
             //
             // INVARIANT: we own the only reference to the array which is being dropped so the
             // broken invariant is not observable on function exit.
@@ -148,6 +161,30 @@ impl<T: ForeignOwnable> XArray<T> {
             _not_send: NotThreadSafe,
         }
     }
+
+    /// Borrows an entry without taking the XArray lock.
+    ///
+    /// # Safety
+    ///
+    /// - Before lookup starts, the caller must establish protection that keeps any observed entry
+    ///   foreign-owned until the returned borrow ends, including after removal or replacement.
+    ///   No call to `T::from_foreign` may recover that entry during this interval.
+    /// - No mutable borrow of that entry may overlap this lookup or the returned borrow, including
+    ///   mutable borrows that were already active when lookup started.
+    pub unsafe fn get_unlocked(&self, index: usize) -> Option<T::Borrowed<'_>>
+    where
+        T: Sync,
+    {
+        // SAFETY: `self.xa` is initialised, and `xa_load` protects its own tree traversal.
+        let ptr = unsafe { bindings::xa_load(self.xa.get(), index) };
+        let ptr = NonNull::new(ptr.cast())?;
+
+        // SAFETY:
+        // - The entry came from `T::into_foreign`.
+        // - The caller prevents ownership recovery and overlapping mutable borrows until the
+        //   returned borrow ends.
+        Some(unsafe { T::borrow(ptr.as_ptr()) })
+    }
 }
 
 /// A lock guard.
@@ -168,7 +205,7 @@ impl<T: ForeignOwnable> Drop for Guard<'_, T> {
     }
 }
 
-/// The error returned by [`store`](Guard::store).
+/// The error returned by [`store`](Guard::store) and [`alloc`](Guard::alloc).
 ///
 /// Contains the underlying error and the value that was not stored.
 pub struct StoreError<T> {
@@ -182,6 +219,31 @@ impl<T> From<StoreError<T>> for Error {
     #[inline]
     fn from(value: StoreError<T>) -> Self {
         value.error
+    }
+}
+
+/// An unlinked entry whose ownership has not yet been recovered.
+///
+/// Dropping this token leaks the entry. Use [`into_inner`](Self::into_inner) after its readers
+/// finish.
+#[must_use = "deferred entries must be recovered after their readers finish"]
+pub struct Deferred<T: ForeignOwnable> {
+    ptr: NonNull<c_void>,
+    _p: PhantomData<T>,
+}
+
+impl<T: ForeignOwnable> Deferred<T> {
+    /// Recovers ownership of the removed entry.
+    ///
+    /// # Safety
+    ///
+    /// - All lookups that could still borrow the removed entry must have completed.
+    /// - All borrows of that entry must have ended.
+    pub unsafe fn into_inner(self) -> T {
+        // SAFETY:
+        // - `ptr` came from `T::into_foreign` and was removed from its owning array exactly once.
+        // - The caller guarantees that no existing or in-progress lookup can still borrow it.
+        unsafe { T::from_foreign(self.ptr.as_ptr()) }
     }
 }
 
@@ -207,8 +269,70 @@ impl<'a, T: ForeignOwnable> Guard<'a, T> {
     /// Provides a mutable reference to the element at the given index.
     pub fn get_mut(&mut self, index: usize) -> Option<T::BorrowedMut<'_>> {
         self.load(index, |ptr| {
-            // SAFETY: `ptr` came from `T::into_foreign`.
+            // SAFETY:
+            // - `ptr` came from `T::into_foreign`.
+            // - The exclusive guard borrow excludes locked borrows; callers of `get_unlocked`
+            //   must prevent their borrows from overlapping this mutable borrow.
             unsafe { T::borrow_mut(ptr.as_ptr()) }
+        })
+    }
+
+    /// Allocates an unused ID in `limits` and stores `value` there.
+    ///
+    /// May release and reacquire the lock if `flags` permit. On failure, returns `value`.
+    pub fn alloc(
+        &mut self,
+        value: T,
+        limits: RangeInclusive<u32>,
+        flags: alloc::Flags,
+    ) -> Result<u32, StoreError<T>> {
+        build_assert!(
+            T::FOREIGN_ALIGN >= 4,
+            "pointers stored in XArray must be 4-byte aligned"
+        );
+        if limits.is_empty() {
+            return Err(StoreError {
+                error: EINVAL,
+                value,
+            });
+        }
+
+        let limit = bindings::xa_limit {
+            min: *limits.start(),
+            max: *limits.end(),
+        };
+        let ptr = value.into_foreign();
+        let mut id = 0;
+
+        // SAFETY:
+        // - `self.xa.xa` is initialised with allocation tracking and its lock is held.
+        // - `ptr` came from `T::into_foreign` and satisfies the XArray alignment requirement.
+        // - `id` is writable for this call, and `limit` describes a nonempty range.
+        let ret =
+            unsafe { bindings::__xa_alloc(self.xa.xa.get(), &mut id, ptr, limit, flags.as_raw()) };
+        if ret != 0 {
+            // SAFETY:
+            // - `ptr` came from `T::into_foreign`.
+            // - A failed allocation does not publish or retain the entry.
+            let value = unsafe { T::from_foreign(ptr) };
+            return Err(StoreError {
+                error: Error::from_errno(ret),
+                value,
+            });
+        }
+
+        Ok(id)
+    }
+
+    /// Unlinks an entry, deferring ownership recovery until its readers finish.
+    pub fn remove_deferred(&mut self, index: usize) -> Option<Deferred<T>> {
+        // SAFETY:
+        // - `self.xa.xa` is initialised.
+        // - The caller holds its lock.
+        let ptr = unsafe { bindings::__xa_erase(self.xa.xa.get(), index) };
+        NonNull::new(ptr.cast()).map(|ptr| Deferred {
+            ptr,
+            _p: PhantomData,
         })
     }
 
@@ -222,6 +346,7 @@ impl<'a, T: ForeignOwnable> Guard<'a, T> {
         // - `ptr` is either NULL or came from `T::into_foreign`.
         // - `&mut self` guarantees that the lifetimes of [`T::Borrowed`] and [`T::BorrowedMut`]
         // borrowed from `self` have ended.
+        // - Callers of `get_unlocked` must have ended their borrows before ownership is recovered.
         unsafe { T::try_from_foreign(ptr) }
     }
 
@@ -267,7 +392,10 @@ impl<'a, T: ForeignOwnable> Guard<'a, T> {
             })
         } else {
             let old = old.cast();
-            // SAFETY: `ptr` is either NULL or came from `T::into_foreign`.
+            // SAFETY:
+            // - `old` is either NULL or came from `T::into_foreign`.
+            // - The exclusive guard borrow excludes locked borrows, and callers of `get_unlocked`
+            //   must have ended their borrows before ownership is recovered.
             //
             // NB: `XA_ZERO_ENTRY` is never returned by functions belonging to the Normal XArray
             // API; such entries present as `NULL`.
@@ -276,9 +404,13 @@ impl<'a, T: ForeignOwnable> Guard<'a, T> {
     }
 }
 
-// SAFETY: `XArray<T>` has no shared mutable state so it is `Send` iff `T` is `Send`.
+// SAFETY: Moving the array transfers its owned entries, which are `Send`.
 unsafe impl<T: ForeignOwnable + Send> Send for XArray<T> {}
 
-// SAFETY: `XArray<T>` serialises the interior mutability it provides so it is `Sync` iff `T` is
-// `Send`.
+// SAFETY:
+// - Locked access serialises the interior mutability and ownership transfers of `Send` entries.
+// - Unlocked access requires `T: Sync` and its caller prevents incompatible concurrent operations.
 unsafe impl<T: ForeignOwnable + Send> Sync for XArray<T> {}
+
+#[cfg(CONFIG_RUST_XARRAY_KUNIT_TEST)]
+mod tests;
