@@ -48,6 +48,22 @@ pub fn ioctl_domain(input: TokenStream) -> TokenStream {
         .into()
 }
 
+/// Generates create, access, and destroy callbacks for DRM ioctl objects.
+///
+/// The implementation specifies `driver`, `table`, and `handle`. Mark the constructor with
+/// `#[ioctl::create]` and receiver methods with `#[ioctl::access]`. Methods take a parent or shared
+/// receiver, a request reference, and optionally a DRM file reference. The driver file data must
+/// expose its domain through `with_objects()`.
+///
+/// Refer to the annotated methods directly in `declare_drm_ioctls!`, e.g. `Vm::new` or `Vm::bind`.
+/// Use `Vm::drop` in that list for automatic removal and destruction; no driver method is needed.
+#[proc_macro_attribute]
+pub fn drm_ioctl_handlers(args: TokenStream, input: TokenStream) -> TokenStream {
+    drm::ioctl::handlers::expand(args.into(), parse_macro_input!(input))
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
 /// Declares a kernel module.
 ///
 /// The `type` argument should be a type which implements the [`Module`]

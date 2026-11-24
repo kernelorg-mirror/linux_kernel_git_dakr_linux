@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 
+pub(crate) mod handlers;
+
 use proc_macro2::{
     Span,
     TokenStream, //

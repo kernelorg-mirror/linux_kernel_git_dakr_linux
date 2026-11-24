@@ -159,3 +159,6 @@ impl<T: Type> Deref for ObjectGuard<'_, T> {
         self.as_pin().get_ref()
     }
 }
+
+#[cfg(CONFIG_RUST_DRM_IOCTL_KUNIT_TEST)]
+mod tests;

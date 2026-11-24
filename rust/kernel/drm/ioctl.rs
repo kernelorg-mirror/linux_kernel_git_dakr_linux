@@ -7,6 +7,7 @@
 use crate::ioctl;
 
 pub use macros::{
+    drm_ioctl_handlers as handlers,
     IoctlDomain as Domain,
     IoctlType as Type, //
 };
@@ -87,6 +88,11 @@ pub mod internal {
     pub use bindings::drm_file;
     pub use bindings::drm_ioctl_desc;
 
+    #[doc(hidden)]
+    pub mod callback_fallback {
+        pub use crate::__drm_ioctl_callback_default as __IoctlTarget;
+    }
+
     /// Cast a [`Userspace`] DRM device pointer to [`Registered`], preserving the driver type
     /// parameter `T`.
     ///
@@ -98,6 +104,43 @@ pub mod internal {
     ) -> *const crate::drm::Device<T, crate::drm::Registered> {
         ptr.cast()
     }
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __drm_ioctl_callback_default {
+    (@method $object:path, $method:ident, $request:ty) => {{
+        use $object as __IoctlObject;
+        __IoctlObject::$method
+    }};
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __drm_ioctl_callback {
+    (@path $request:ty, [$($object:tt)+], $method:ident) => {{
+        // Keep the fallback in an outer scope: the explicit inner import selects the object's
+        // generated macro when present, leaving ordinary types and modules on the fallback.
+        #[allow(unused_imports)]
+        use $crate::drm::ioctl::internal::callback_fallback::*;
+        {
+            #[allow(unused_imports)]
+            use $($object)+ as __IoctlTarget;
+            __IoctlTarget!(@method $($object)+, $method, $request)
+        }
+    }};
+    (@path $request:ty, [$($object:tt)+], $next:ident::$($rest:ident)::+) => {
+        $crate::__drm_ioctl_callback!(@path $request, [$($object)+::$next], $($rest)::+)
+    };
+    ($request:ty, $object:ident::$($rest:ident)::+) => {
+        $crate::__drm_ioctl_callback!(@path $request, [$object], $($rest)::+)
+    };
+    ($request:ty, ::$object:ident::$($rest:ident)::+) => {
+        $crate::__drm_ioctl_callback!(@path $request, [::$object], $($rest)::+)
+    };
+    ($request:ty, $callback:expr) => {
+        $callback
+    };
 }
 
 /// Declare the DRM ioctls for a driver.
@@ -118,6 +161,10 @@ pub mod internal {
 /// ```
 /// where `Self` is the drm::drv::Driver implementation these ioctls are being declared within.
 ///
+/// Annotated object methods may be referenced directly, such as `Vm::new` or `Vm::bind`; their
+/// generated callbacks are selected automatically. In this list, `Vm::drop` selects removal and
+/// destruction through the object's table, using `argument_type` to read the object's handles.
+///
 /// # Examples
 ///
 /// ```ignore
@@ -128,7 +175,7 @@ pub mod internal {
 ///
 #[macro_export]
 macro_rules! declare_drm_ioctls {
-    ( $(($cmd:ident, $struct:ident, $flags:expr, $func:expr)),* $(,)? ) => {
+    ( $(($cmd:ident, $struct:ident, $flags:expr, $($func:tt)+)),* $(,)? ) => {
         const IOCTLS: &'static [$crate::drm::ioctl::DrmIoctlDescriptor] = {
             use $crate::uapi::*;
             const _:() = {
@@ -171,17 +218,20 @@ macro_rules! declare_drm_ioctls {
                                 $crate::drm::device::Device::from_raw(raw_dev);
 
                             // Type-inference anchor: the closure is never called but ties `dev`'s
-                            // type to `$func`'s first parameter, which the compiler cannot infer
+                            // type to `callback`'s first parameter, which the compiler cannot infer
                             // through method resolution and associated-type projections alone.
                             #[allow(unreachable_code)]
                             let _ = || {
                                 let __ptr = $crate::drm::ioctl::internal::__dev_ctx_cast(
                                     ::core::ptr::from_ref(dev),
                                 );
+                                let callback = $crate::__drm_ioctl_callback!(
+                                    $crate::uapi::$struct, $($func)+
+                                );
 
-                                $func(
+                                callback(
                                     // SAFETY: This closure is never executed; the dereference
-                                    // exists purely to unify the type parameter with `$func`.
+                                    // exists purely to unify the type parameter with `callback`.
                                     // The pointer is valid regardless.
                                     unsafe { &*__ptr },
                                     unreachable!(),
@@ -189,11 +239,6 @@ macro_rules! declare_drm_ioctls {
                                     unreachable!(),
                                 )
                             };
-
-                            // Enforce that the handler accepts higher-ranked
-                            // lifetimes, preventing it from requiring 'static
-                            // references that could escape this scope.
-                            let _: for<'a> fn(&'a _, &'a _, &'a mut _, &'a _) -> _ = $func;
 
                             let Some(guard) = dev.registration_guard() else {
                                 return $crate::error::code::ENODEV.to_errno();
@@ -214,7 +259,15 @@ macro_rules! declare_drm_ioctls {
                             let file = unsafe { $crate::drm::File::from_raw(raw_file) };
 
                             match guard.registration_data_with(|reg_data| {
-                                $func(&*guard, reg_data, data, file)
+                                let callback = $crate::__drm_ioctl_callback!(
+                                    $crate::uapi::$struct, $($func)+
+                                );
+                                // Enforce that the handler accepts higher-ranked lifetimes,
+                                // preventing it from requiring 'static references that could
+                                // escape this scope.
+                                let _: for<'a> fn(&'a _, &'a _, &'a mut _, &'a _) -> _ = callback;
+
+                                callback(&*guard, reg_data, data, file)
                             }) {
                                 Err(e) => e.to_errno(),
                                 Ok(i) => i.try_into()

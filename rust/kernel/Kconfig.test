@@ -13,6 +13,17 @@ menuconfig RUST_KUNIT_TESTS
 	  If unsure, say N.
 
 if RUST_KUNIT_TESTS
+config RUST_DRM_IOCTL_KUNIT_TEST
+	bool "KUnit tests for Rust DRM ioctl objects" if !KUNIT_ALL_TESTS
+	depends on DRM=y && RUST_DRM_GEM_SHMEM_HELPER
+	default KUNIT_ALL_TESTS
+	help
+	  This option enables KUnit tests for Rust DRM ioctl objects.
+	  These are only for development and testing, not for regular
+	  kernel use cases.
+
+	  If unsure, say N.
+
 config RUST_SRCU_TABLE_KUNIT_TEST
 	bool "KUnit tests for Rust SRCU tables" if !KUNIT_ALL_TESTS
 	default KUNIT_ALL_TESTS
