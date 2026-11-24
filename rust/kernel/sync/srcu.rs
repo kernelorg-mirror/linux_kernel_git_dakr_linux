@@ -49,6 +49,19 @@ impl Srcu {
     /// Creates a new SRCU instance.
     #[inline]
     pub fn new(name: &'static CStr, key: Pin<&'static LockClassKey>) -> impl PinInit<Self, Error> {
+        // SAFETY: The key remains pinned and valid for the entire lifetime of the SRCU instance.
+        unsafe { Self::new_with_key(name, key) }
+    }
+
+    /// Creates an SRCU instance with a caller-provided lock class key.
+    ///
+    /// # Safety
+    ///
+    /// The key must remain pinned and valid until the initialized SRCU instance is dropped.
+    pub(crate) unsafe fn new_with_key<'key>(
+        name: &'static CStr,
+        key: Pin<&'key LockClassKey>,
+    ) -> impl PinInit<Self, Error> + 'key {
         try_pin_init!(Self {
             // INVARIANT: On success, the C initializer creates a valid `srcu_struct` and
             // it remains pinned until `PinnedDrop` runs.
