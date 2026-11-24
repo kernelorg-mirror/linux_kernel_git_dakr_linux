@@ -62,7 +62,8 @@ use pin_init::{pin_data, pin_init, pinned_drop, PinInit};
 pub struct XArray<T: ForeignOwnable> {
     #[pin]
     xa: Opaque<bindings::xarray>,
-    _p: PhantomData<T>,
+    // Entries can be replaced through a shared reference, so `T` must be invariant.
+    _p: PhantomData<fn(T) -> T>,
 }
 
 #[pinned_drop]
