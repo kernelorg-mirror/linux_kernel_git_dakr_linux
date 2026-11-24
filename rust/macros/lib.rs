@@ -10,6 +10,7 @@
 #![feature(extract_if)]
 
 mod concat_idents;
+mod drm;
 mod export;
 mod fmt;
 mod for_lt;
@@ -23,6 +24,29 @@ mod vtable;
 use proc_macro::TokenStream;
 
 use syn::parse_macro_input;
+
+/// Derives `kernel::drm::ioctl::Type` for an ioctl object.
+///
+/// Usually invoked through `#[derive(kernel::drm::ioctl::Type)]`.
+/// Use `#[ioctl(domain = DomainType<'_, ...>)]` for objects with children; `'_` borrows the parent.
+/// The domain must provide `new()`, for example through `#[derive(kernel::drm::ioctl::Domain)]`.
+#[proc_macro_derive(IoctlType, attributes(ioctl))]
+pub fn ioctl_type(input: TokenStream) -> TokenStream {
+    drm::ioctl::derive_type(parse_macro_input!(input))
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
+
+/// Derives an ioctl domain constructor that initializes each field with its type's `new()`.
+///
+/// Usually invoked through `#[derive(kernel::drm::ioctl::Domain)]` on a `#[pin_data]` struct
+/// containing pinned object tables.
+#[proc_macro_derive(IoctlDomain)]
+pub fn ioctl_domain(input: TokenStream) -> TokenStream {
+    drm::ioctl::derive_domain(parse_macro_input!(input))
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}
 
 /// Declares a kernel module.
 ///

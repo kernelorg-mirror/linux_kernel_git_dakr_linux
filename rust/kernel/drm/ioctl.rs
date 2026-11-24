@@ -6,6 +6,22 @@
 
 use crate::ioctl;
 
+pub use macros::{
+    IoctlDomain as Domain,
+    IoctlType as Type, //
+};
+
+#[allow(missing_docs)]
+mod object;
+
+pub use object::{
+    ObjectGuard,
+    ObjectTable,
+    Objects,
+    ScopedObject,
+    Type, //
+};
+
 const BASE: u32 = uapi::DRM_IOCTL_BASE as u32;
 
 /// Construct a DRM ioctl number with no argument.
