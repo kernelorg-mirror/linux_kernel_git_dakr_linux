@@ -50,6 +50,17 @@
 #include <linux/tty.h>
 #include <linux/kmod.h>
 #include <linux/gfp.h>
+#include <linux/slab.h>
+
+/*
+ * Core-owned class device. The driver owns the registration descriptor and
+ * keeps it valid until misc_deregister() returns. References to dev may keep
+ * this object alive beyond that point, but do not keep registration alive.
+ */
+struct misc_device {
+	struct device dev;
+	struct miscdevice *reg_desc;
+};
 
 /*
  * Head entry for the doubly linked miscdevice list
@@ -173,7 +184,8 @@ fail:
 
 static char *misc_devnode(const struct device *dev, umode_t *mode)
 {
-	const struct miscdevice *c = dev_get_drvdata(dev);
+	const struct misc_device *mdev = container_of_const(dev, struct misc_device, dev);
+	const struct miscdevice *c = mdev->reg_desc;
 
 	if (mode && c->mode)
 		*mode = c->mode;
@@ -186,6 +198,46 @@ static const struct class misc_class = {
 	.name		= "misc",
 	.devnode	= misc_devnode,
 };
+
+static void misc_device_release(struct device *dev)
+{
+	struct misc_device *mdev = container_of(dev, struct misc_device, dev);
+
+	kfree(mdev);
+}
+
+static struct device *misc_device_create(struct miscdevice *misc)
+{
+	struct misc_device *mdev;
+	int err;
+
+	mdev = kzalloc_obj(*mdev);
+	if (!mdev)
+		return ERR_PTR(-ENOMEM);
+
+	mdev->reg_desc = misc;
+	device_initialize(&mdev->dev);
+	mdev->dev.devt = MKDEV(MISC_MAJOR, misc->minor);
+	mdev->dev.class = &misc_class;
+	mdev->dev.parent = misc->parent;
+	mdev->dev.groups = misc->groups;
+	mdev->dev.release = misc_device_release;
+	dev_set_drvdata(&mdev->dev, misc);
+
+	err = dev_set_name(&mdev->dev, "%s", misc->name);
+	if (err)
+		goto err_put_device;
+
+	err = device_add(&mdev->dev);
+	if (err)
+		goto err_put_device;
+
+	return &mdev->dev;
+
+err_put_device:
+	put_device(&mdev->dev);
+	return ERR_PTR(err);
+}
 
 static const struct file_operations misc_fops = {
 	.owner		= THIS_MODULE,
@@ -202,10 +254,14 @@ static const struct file_operations misc_fops = {
  *	and placed in the minor field of the structure. For other cases
  *	the minor number requested is used.
  *
- *	The structure passed is linked into the kernel and may not be
- *	destroyed until it has been unregistered. By default, an open()
- *	syscall to the device sets file->private_data to point to the
- *	structure. Drivers don't need open in fops for this.
+ *	The caller owns @misc, which is linked into the kernel and must
+ *	remain valid until misc_deregister() returns. The associated class
+ *	device is owned by misc core and may outlive the registration if
+ *	other references to it remain. Such references do not extend the
+ *	lifetime of @misc or the driver's resources.
+ *
+ *	By default, an open() syscall to the device sets file->private_data
+ *	to point to @misc. Drivers don't need open in fops for this.
  *
  *	A zero is returned on success and a negative errno code for
  *	failure.
@@ -213,7 +269,6 @@ static const struct file_operations misc_fops = {
 
 int misc_register(struct miscdevice *misc)
 {
-	dev_t dev;
 	int err = 0;
 	bool is_dynamic = (misc->minor == MISC_DYNAMIC_MINOR);
 
@@ -250,11 +305,7 @@ int misc_register(struct miscdevice *misc)
 		}
 	}
 
-	dev = MKDEV(MISC_MAJOR, misc->minor);
-
-	misc->this_device =
-		device_create_with_groups(&misc_class, misc->parent, dev,
-					  misc, misc->groups, "%s", misc->name);
+	misc->this_device = misc_device_create(misc);
 	if (IS_ERR(misc->this_device)) {
 		misc_minor_free(misc->minor);
 		if (is_dynamic) {
@@ -287,7 +338,7 @@ void misc_deregister(struct miscdevice *misc)
 {
 	mutex_lock(&misc_mtx);
 	list_del_init(&misc->list);
-	device_destroy(&misc_class, MKDEV(MISC_MAJOR, misc->minor));
+	device_unregister(misc->this_device);
 	misc_minor_free(misc->minor);
 	if (misc->minor > MISC_DYNAMIC_MINOR)
 		misc->minor = MISC_DYNAMIC_MINOR;
