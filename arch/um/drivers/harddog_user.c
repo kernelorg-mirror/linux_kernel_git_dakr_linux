@@ -71,7 +71,7 @@ int start_watchdog(int *in_fd_ret, int *out_fd_ret, char *sock)
 	close(in_fds[1]);
 
 	if (pid < 0) {
-		err = -pid;
+		err = pid;
 		printk("harddog_open - run_helper failed, errno = %d\n", -err);
 		goto out_close_out;
 	}
