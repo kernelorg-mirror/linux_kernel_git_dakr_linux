@@ -83,8 +83,12 @@
 #define MISC_DYNAMIC_MINOR	255
 
 struct file;
+struct iov_iter;
+struct kiocb;
 struct misc_device;
 struct misc_ops;
+struct seq_file;
+struct vm_area_struct;
 
 struct miscdevice {
 	int minor;
@@ -101,8 +105,8 @@ struct miscdevice {
 
 /**
  * struct misc_file - core-owned per-open context for misc_ops
- * @file: Borrowed VFS file, valid during open, ioctl and compat_ioctl.
- *	Always %NULL during close.
+ * @file: Borrowed VFS file, valid during all callbacks except close, where
+ *	it is %NULL.
  * @driver_priv: Per-open driver data, initialized by open and released by close.
  * @mdev: Core-owned reference to the misc class device.
  *
@@ -130,15 +134,24 @@ struct misc_file {
  *	@open succeeds, or if @open is omitted, on final file release or device
  *	deregistration, whichever happens first. The VFS file may already
  *	have been released.
+ * @read_iter: Optional callback to read data into an iterator.
+ * @write_iter: Optional callback to write data from an iterator.
  * @ioctl: Optional callback for native ioctl commands.
  * @compat_ioctl: Optional callback for 32-bit userspace on a 64-bit kernel.
  *	See misc_compat_ptr_ioctl() for compatible pointer arguments.
+ * @mmap: Optional callback to set up a mapping. The core synchronizes this
+ *	callback with misc_deregister(). The driver is responsible for the
+ *	lifetime of the mapping and any VMA callbacks.
+ * @show_fdinfo: Optional callback to append driver-specific information to
+ *	/proc/<pid>/fdinfo/<fd>.
  *
- * The core returns -ENOTTY for a missing ioctl callback and -ENODEV once
- * access has been revoked.
+ * @read_iter and @write_iter must complete I/O before returning. The core
+ * returns -EINVAL for a missing read or write callback, -ENOTTY for a missing
+ * ioctl callback and -ENODEV for a missing mmap callback. After revocation,
+ * these operations return -ENODEV and @show_fdinfo is skipped.
  *
  * The driver must keep the registration descriptor valid at least until
- * misc_deregister() returns. No driver callbacks run after it returns.
+ * misc_deregister() returns. No misc_ops callbacks run after it returns.
  * Module exit must deregister devices before releasing callback resources;
  * open files do not pin the driver module.
  * Callbacks may run concurrently; drivers must serialize access to shared state.
@@ -148,10 +161,18 @@ struct misc_file {
 struct misc_ops {
 	int (*open)(struct miscdevice *reg_desc, struct misc_file *file);
 	void (*close)(struct miscdevice *reg_desc, struct misc_file *file);
+	ssize_t (*read_iter)(struct miscdevice *reg_desc, struct misc_file *file,
+			     struct kiocb *iocb, struct iov_iter *to);
+	ssize_t (*write_iter)(struct miscdevice *reg_desc, struct misc_file *file,
+			      struct kiocb *iocb, struct iov_iter *from);
 	long (*ioctl)(struct miscdevice *reg_desc, struct misc_file *file,
 		      unsigned int cmd, unsigned long arg);
 	long (*compat_ioctl)(struct miscdevice *reg_desc, struct misc_file *file,
 			     unsigned int cmd, unsigned long arg);
+	int (*mmap)(struct miscdevice *reg_desc, struct misc_file *file,
+		    struct vm_area_struct *vma);
+	void (*show_fdinfo)(struct miscdevice *reg_desc, struct misc_file *file,
+			    struct seq_file *m);
 };
 
 #ifdef CONFIG_COMPAT

@@ -192,6 +192,30 @@ static int misc_release(struct inode *inode, struct file *file)
 	return 0;
 }
 
+static ssize_t misc_read_iter(struct kiocb *iocb, struct iov_iter *to)
+{
+	struct misc_file *mfile = iocb->ki_filp->private_data;
+	struct miscdevice *misc;
+
+	revocable_try_access_or_return(&mfile->mdev->revocable, misc);
+	if (!misc->ops->read_iter)
+		return -EINVAL;
+
+	return misc->ops->read_iter(misc, mfile, iocb, to);
+}
+
+static ssize_t misc_write_iter(struct kiocb *iocb, struct iov_iter *from)
+{
+	struct misc_file *mfile = iocb->ki_filp->private_data;
+	struct miscdevice *misc;
+
+	revocable_try_access_or_return(&mfile->mdev->revocable, misc);
+	if (!misc->ops->write_iter)
+		return -EINVAL;
+
+	return misc->ops->write_iter(misc, mfile, iocb, from);
+}
+
 static long misc_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
 {
 	struct misc_file *mfile = file->private_data;
@@ -241,13 +265,39 @@ static long misc_compat_ioctl(struct file *file, unsigned int cmd, unsigned long
 }
 #endif
 
+static int misc_mmap(struct file *file, struct vm_area_struct *vma)
+{
+	struct misc_file *mfile = file->private_data;
+	struct miscdevice *misc;
+
+	revocable_try_access_or_return(&mfile->mdev->revocable, misc);
+	if (!misc->ops->mmap)
+		return -ENODEV;
+
+	return misc->ops->mmap(misc, mfile, vma);
+}
+
+static void misc_show_fdinfo(struct seq_file *m, struct file *file)
+{
+	struct misc_file *mfile = file->private_data;
+	struct miscdevice *misc;
+
+	revocable_try_access_or_return_void(&mfile->mdev->revocable, misc);
+	if (misc->ops->show_fdinfo)
+		misc->ops->show_fdinfo(misc, mfile, m);
+}
+
 static const struct file_operations misc_file_fops = {
 	.owner		= THIS_MODULE,
 	.release	= misc_release,
+	.read_iter	= misc_read_iter,
+	.write_iter	= misc_write_iter,
 	.unlocked_ioctl	= misc_ioctl,
 #ifdef CONFIG_COMPAT
 	.compat_ioctl	= misc_compat_ioctl,
 #endif
+	.mmap		= misc_mmap,
+	.show_fdinfo	= misc_show_fdinfo,
 };
 
 static int __misc_open_legacy(struct inode *inode, struct file *file,
@@ -553,6 +603,11 @@ static void misc_device_revoke(struct misc_device *mdev)
  *	Open file descriptions may outlive the registration; their final
  *	release then only frees core-owned state. Drivers must keep resources
  *	used by callbacks valid until this function returns.
+ *
+ *	Mappings established by mmap() can outlive the registration.
+ *	misc_deregister() neither invalidates them nor synchronizes VMA
+ *	callbacks. Drivers must keep mapped resources valid for the lifetime
+ *	of the mappings or revoke access before releasing those resources.
  */
 void misc_deregister(struct miscdevice *misc)
 {
