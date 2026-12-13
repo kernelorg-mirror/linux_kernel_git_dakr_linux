@@ -296,15 +296,17 @@ impl<T: MiscDevice> MiscdeviceVTable<T> {
 
     /// # Safety
     ///
-    /// `kiocb` must be correspond to a valid file that is associated with a
-    /// `MiscDeviceRegistration<T>`. `iter` must be a valid `struct iov_iter` for writing.
+    /// `kiocb` must be a valid request for a file opened by `Self::open`, with exclusive
+    /// access to `ki_pos`. `iter` must be a valid `struct iov_iter` for writing.
     unsafe extern "C" fn read_iter(
         kiocb: *mut bindings::kiocb,
         iter: *mut bindings::iov_iter,
     ) -> isize {
-        // SAFETY: The caller provides a valid `struct kiocb` associated with a
-        // `MiscDeviceRegistration<T>` file.
-        let kiocb = unsafe { Kiocb::from_raw(kiocb) };
+        // SAFETY: The request refers to a valid open file.
+        let data = unsafe { (*(*kiocb).ki_filp).private_data };
+        // SAFETY: The caller provides a valid request with exclusive access to `ki_pos`.
+        // `open` stored the result of `into_foreign` and `release` cannot run during I/O.
+        let kiocb = unsafe { Kiocb::from_raw(kiocb, data) };
         // SAFETY: This is a valid `struct iov_iter` for writing.
         let iov = unsafe { IovIterDest::from_raw(iter) };
 
@@ -316,15 +318,17 @@ impl<T: MiscDevice> MiscdeviceVTable<T> {
 
     /// # Safety
     ///
-    /// `kiocb` must be correspond to a valid file that is associated with a
-    /// `MiscDeviceRegistration<T>`. `iter` must be a valid `struct iov_iter` for reading.
+    /// `kiocb` must be a valid request for a file opened by `Self::open`, with exclusive
+    /// access to `ki_pos`. `iter` must be a valid `struct iov_iter` for reading.
     unsafe extern "C" fn write_iter(
         kiocb: *mut bindings::kiocb,
         iter: *mut bindings::iov_iter,
     ) -> isize {
-        // SAFETY: The caller provides a valid `struct kiocb` associated with a
-        // `MiscDeviceRegistration<T>` file.
-        let kiocb = unsafe { Kiocb::from_raw(kiocb) };
+        // SAFETY: The request refers to a valid open file.
+        let data = unsafe { (*(*kiocb).ki_filp).private_data };
+        // SAFETY: The caller provides a valid request with exclusive access to `ki_pos`.
+        // `open` stored the result of `into_foreign` and `release` cannot run during I/O.
+        let kiocb = unsafe { Kiocb::from_raw(kiocb, data) };
         // SAFETY: This is a valid `struct iov_iter` for reading.
         let iov = unsafe { IovIterSource::from_raw(iter) };
 

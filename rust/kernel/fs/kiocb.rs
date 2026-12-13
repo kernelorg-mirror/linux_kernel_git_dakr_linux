@@ -8,35 +8,53 @@
 
 use core::marker::PhantomData;
 use core::ptr::NonNull;
-use kernel::types::ForeignOwnable;
+
+use kernel::{
+    prelude::*,
+    types::ForeignOwnable, //
+};
+
+struct FileData<'a, T> {
+    ptr: NonNull<c_void>,
+    _p: PhantomData<&'a T>,
+}
 
 /// Wrapper for the kernel's `struct kiocb`.
 ///
-/// Currently this abstractions is incomplete and is essentially just a tuple containing a
-/// reference to a file and a file position.
-///
-/// The type `T` represents the filesystem or driver specific data associated with the file.
+/// This pairs the request's file position with the filesystem or driver-specific data `T`
+/// associated with the same open file.
 ///
 /// # Invariants
 ///
-/// `inner` points at a valid `struct kiocb` whose file has the type `T` as its private data.
+/// * `inner` points to a valid `struct kiocb` and this wrapper has exclusive access to `ki_pos`.
+/// * `data.ptr` satisfies the safety requirements of [`ForeignOwnable::borrow`] for `T` and `'a`.
 pub struct Kiocb<'a, T> {
     inner: NonNull<bindings::kiocb>,
-    _phantom: PhantomData<&'a T>,
+    data: FileData<'a, T>,
 }
 
 impl<'a, T: ForeignOwnable> Kiocb<'a, T> {
-    /// Create a `Kiocb` from a raw pointer.
+    /// Create a `Kiocb` from an I/O request and its associated file data.
     ///
     /// # Safety
     ///
-    /// The pointer must reference a valid `struct kiocb` for the duration of `'a`. The private
-    /// data of the file must be `T`.
-    pub unsafe fn from_raw(kiocb: *mut bindings::kiocb) -> Self {
+    /// For the duration of `'a`, `kiocb` must point to a valid `struct kiocb` and its
+    /// `ki_pos` field must only be accessed through the returned `Kiocb`.
+    ///
+    /// `data` must have been returned by `T::into_foreign` for this file. The file data
+    /// must remain foreign-owned and must not be mutably borrowed for the duration of `'a`.
+    pub unsafe fn from_raw(kiocb: *mut bindings::kiocb, data: *mut c_void) -> Self {
+        // INVARIANT: The caller guarantees that `kiocb` is valid, that we have
+        // exclusive access to `ki_pos`, and that `data` can be borrowed with
+        // `T::borrow` for `'a`.
         Self {
             // SAFETY: If a pointer is valid it is not null.
             inner: unsafe { NonNull::new_unchecked(kiocb) },
-            _phantom: PhantomData,
+            data: FileData {
+                // SAFETY: `data` comes from `T::into_foreign`, which never returns null.
+                ptr: unsafe { NonNull::new_unchecked(data) },
+                _p: PhantomData,
+            },
         }
     }
 
@@ -47,11 +65,8 @@ impl<'a, T: ForeignOwnable> Kiocb<'a, T> {
 
     /// Get the filesystem or driver specific data associated with the file.
     pub fn file(&self) -> <T as ForeignOwnable>::Borrowed<'a> {
-        // SAFETY: We have shared access to this kiocb and hence the underlying file, so we can
-        // read the file's private data.
-        let private = unsafe { (*(*self.as_raw()).ki_filp).private_data };
-        // SAFETY: The kiocb has shared access to the private data.
-        unsafe { <T as ForeignOwnable>::borrow(private) }
+        // SAFETY: By the type invariant, `data.ptr` can be borrowed for `'a`.
+        unsafe { T::borrow(self.data.ptr.as_ptr()) }
     }
 
     /// Gets the current value of `ki_pos`.
@@ -62,7 +77,7 @@ impl<'a, T: ForeignOwnable> Kiocb<'a, T> {
 
     /// Gets a mutable reference to the `ki_pos` field.
     pub fn ki_pos_mut(&mut self) -> &mut i64 {
-        // SAFETY: We have exclusive access to the kiocb, so we can write to `ki_pos`.
+        // SAFETY: We have exclusive access to `ki_pos` by the type invariant.
         unsafe { &mut (*self.as_raw()).ki_pos }
     }
 }
