@@ -481,6 +481,7 @@ static void nsm_device_remove(struct virtio_device *vdev)
 	misc_deregister(&nsm->misc);
 	hwrng_unregister(&nsm->hwrng);
 
+	virtio_reset_device(vdev);
 	vdev->config->del_vqs(vdev);
 }
 
