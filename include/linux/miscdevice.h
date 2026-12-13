@@ -101,7 +101,8 @@ struct miscdevice {
 
 /**
  * struct misc_file - core-owned per-open context for misc_ops
- * @file: Borrowed VFS file, valid during open and always %NULL during close.
+ * @file: Borrowed VFS file, valid during open, ioctl and compat_ioctl.
+ *	Always %NULL during close.
  * @driver_priv: Per-open driver data, initialized by open and released by close.
  * @mdev: Core-owned reference to the misc class device.
  *
@@ -129,6 +130,12 @@ struct misc_file {
  *	@open succeeds, or if @open is omitted, on final file release or device
  *	deregistration, whichever happens first. The VFS file may already
  *	have been released.
+ * @ioctl: Optional callback for native ioctl commands.
+ * @compat_ioctl: Optional callback for 32-bit userspace on a 64-bit kernel.
+ *	See misc_compat_ptr_ioctl() for compatible pointer arguments.
+ *
+ * The core returns -ENOTTY for a missing ioctl callback and -ENODEV once
+ * access has been revoked.
  *
  * The driver must keep the registration descriptor valid at least until
  * misc_deregister() returns. No driver callbacks run after it returns.
@@ -141,7 +148,18 @@ struct misc_file {
 struct misc_ops {
 	int (*open)(struct miscdevice *reg_desc, struct misc_file *file);
 	void (*close)(struct miscdevice *reg_desc, struct misc_file *file);
+	long (*ioctl)(struct miscdevice *reg_desc, struct misc_file *file,
+		      unsigned int cmd, unsigned long arg);
+	long (*compat_ioctl)(struct miscdevice *reg_desc, struct misc_file *file,
+			     unsigned int cmd, unsigned long arg);
 };
+
+#ifdef CONFIG_COMPAT
+long misc_compat_ptr_ioctl(struct miscdevice *misc, struct misc_file *file,
+			   unsigned int cmd, unsigned long arg);
+#else
+#define misc_compat_ptr_ioctl NULL
+#endif
 
 extern int misc_register(struct miscdevice *misc);
 extern void misc_deregister(struct miscdevice *misc);

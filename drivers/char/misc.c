@@ -36,6 +36,7 @@
 
 #include <linux/module.h>
 
+#include <linux/compat.h>
 #include <linux/fs.h>
 #include <linux/errno.h>
 #include <linux/miscdevice.h>
@@ -191,9 +192,62 @@ static int misc_release(struct inode *inode, struct file *file)
 	return 0;
 }
 
+static long misc_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
+{
+	struct misc_file *mfile = file->private_data;
+	struct miscdevice *misc;
+
+	revocable_try_access_or_return(&mfile->mdev->revocable, misc);
+	if (!misc->ops->ioctl)
+		return -ENOTTY;
+
+	return misc->ops->ioctl(misc, mfile, cmd, arg);
+}
+
+#ifdef CONFIG_COMPAT
+/**
+ * misc_compat_ptr_ioctl - forward a compat ioctl to the native ioctl callback
+ * @misc: registration descriptor
+ * @file: per-open file context
+ * @cmd: ioctl command
+ * @arg: userspace argument
+ *
+ * Set &struct misc_ops.compat_ioctl to this helper if the command numbers
+ * match for 32-bit and 64-bit userspace and all commands either ignore
+ * @arg or take a pointer to a type with the same layout in both ABIs.
+ *
+ * Return: The result of the native ioctl callback or -ENOIOCTLCMD if absent.
+ */
+long misc_compat_ptr_ioctl(struct miscdevice *misc, struct misc_file *file,
+			   unsigned int cmd, unsigned long arg)
+{
+	if (!misc->ops->ioctl)
+		return -ENOIOCTLCMD;
+
+	return misc->ops->ioctl(misc, file, cmd, (unsigned long)compat_ptr(arg));
+}
+EXPORT_SYMBOL(misc_compat_ptr_ioctl);
+
+static long misc_compat_ioctl(struct file *file, unsigned int cmd, unsigned long arg)
+{
+	struct misc_file *mfile = file->private_data;
+	struct miscdevice *misc;
+
+	revocable_try_access_or_return(&mfile->mdev->revocable, misc);
+	if (!misc->ops->compat_ioctl)
+		return -ENOTTY;
+
+	return misc->ops->compat_ioctl(misc, mfile, cmd, arg);
+}
+#endif
+
 static const struct file_operations misc_file_fops = {
 	.owner		= THIS_MODULE,
 	.release	= misc_release,
+	.unlocked_ioctl	= misc_ioctl,
+#ifdef CONFIG_COMPAT
+	.compat_ioctl	= misc_compat_ioctl,
+#endif
 };
 
 static int __misc_open_legacy(struct inode *inode, struct file *file,
