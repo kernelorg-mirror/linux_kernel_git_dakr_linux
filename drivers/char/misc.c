@@ -87,9 +87,11 @@ static int misc_minor_alloc(int minor)
 	return ret;
 }
 
-static void misc_minor_free(int minor)
+static void misc_minor_free_and_reset(struct miscdevice *misc)
 {
-	ida_free(&misc_minors_ida, minor);
+	ida_free(&misc_minors_ida, misc->minor);
+	if (misc->minor > MISC_DYNAMIC_MINOR)
+		misc->minor = MISC_DYNAMIC_MINOR;
 }
 
 #ifdef CONFIG_PROC_FS
@@ -270,7 +272,6 @@ static const struct file_operations misc_fops = {
 int misc_register(struct miscdevice *misc)
 {
 	int err = 0;
-	bool is_dynamic = (misc->minor == MISC_DYNAMIC_MINOR);
 
 	if (misc->minor > MISC_DYNAMIC_MINOR) {
 		pr_err("Invalid fixed minor %d for miscdevice '%s'\n",
@@ -282,7 +283,7 @@ int misc_register(struct miscdevice *misc)
 
 	mutex_lock(&misc_mtx);
 
-	if (is_dynamic) {
+	if (misc->minor == MISC_DYNAMIC_MINOR) {
 		int i = misc_minor_alloc(misc->minor);
 
 		if (i < 0) {
@@ -307,10 +308,7 @@ int misc_register(struct miscdevice *misc)
 
 	misc->this_device = misc_device_create(misc);
 	if (IS_ERR(misc->this_device)) {
-		misc_minor_free(misc->minor);
-		if (is_dynamic) {
-			misc->minor = MISC_DYNAMIC_MINOR;
-		}
+		misc_minor_free_and_reset(misc);
 		err = PTR_ERR(misc->this_device);
 		goto out;
 	}
@@ -339,9 +337,7 @@ void misc_deregister(struct miscdevice *misc)
 	mutex_lock(&misc_mtx);
 	list_del_init(&misc->list);
 	device_unregister(misc->this_device);
-	misc_minor_free(misc->minor);
-	if (misc->minor > MISC_DYNAMIC_MINOR)
-		misc->minor = MISC_DYNAMIC_MINOR;
+	misc_minor_free_and_reset(misc);
 	mutex_unlock(&misc_mtx);
 }
 EXPORT_SYMBOL(misc_deregister);
