@@ -3,6 +3,7 @@
 #define _LINUX_MISCDEVICE_H
 #include <linux/major.h>
 #include <linux/list.h>
+#include <linux/kref.h>
 #include <linux/types.h>
 #include <linux/device.h>
 
@@ -81,6 +82,10 @@
  */
 #define MISC_DYNAMIC_MINOR	255
 
+struct file;
+struct misc_device;
+struct misc_ops;
+
 struct miscdevice {
 	int minor;
 	const char *name;
@@ -91,6 +96,51 @@ struct miscdevice {
 	const struct attribute_group **groups;
 	const char *nodename;
 	umode_t mode;
+	const struct misc_ops *ops;
+};
+
+/**
+ * struct misc_file - core-owned per-open context for misc_ops
+ * @file: Borrowed VFS file, valid during open and always %NULL during close.
+ * @driver_priv: Per-open driver data, initialized by open and released by close.
+ * @mdev: Core-owned reference to the misc class device.
+ *
+ * The reference to @mdev does not extend the lifetime of the registration
+ * descriptor or its resources. The core owns @file->private_data and @file->f_op;
+ * drivers store their per-open data in @driver_priv. Only @driver_priv may be
+ * modified by the driver.
+ */
+struct misc_file {
+	struct file *file;
+	void *driver_priv;
+	struct misc_device *mdev;
+
+	/* private: */
+	struct list_head list;
+	struct kref kref;
+};
+
+/**
+ * struct misc_ops - driver callbacks for core-managed misc files
+ * @open: Optional callback to initialize per-open driver data. Return zero on
+ *	success or a negative errno on failure. A failed open must unwind its own
+ *	state; close is not called on failure.
+ * @close: Optional callback to release per-open driver data. Called once after
+ *	@open succeeds, or if @open is omitted, on final file release or device
+ *	deregistration, whichever happens first. The VFS file may already
+ *	have been released.
+ *
+ * The driver must keep the registration descriptor valid at least until
+ * misc_deregister() returns. No driver callbacks run after it returns.
+ * Module exit must deregister devices before releasing callback resources;
+ * open files do not pin the driver module.
+ * Callbacks may run concurrently; drivers must serialize access to shared state.
+ * Callbacks must not synchronously deregister their own device or wait for
+ * another callback on that device to complete.
+ */
+struct misc_ops {
+	int (*open)(struct miscdevice *reg_desc, struct misc_file *file);
+	void (*close)(struct miscdevice *reg_desc, struct misc_file *file);
 };
 
 extern int misc_register(struct miscdevice *misc);
