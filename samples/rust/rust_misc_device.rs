@@ -186,7 +186,7 @@ struct RustMiscDeviceFile {
 impl MiscDevice for RustMiscDevice {
     type File = Pin<KBox<RustMiscDeviceFile>>;
 
-    fn open(_file: &File, misc: &MiscDeviceRegistration<Self>) -> Result<Self::File> {
+    fn open(misc: &MiscDeviceRegistration<Self>, _file: &File) -> Result<Self::File> {
         let dev = ARef::from(misc.device());
 
         dev_info!(dev, "Opening Rust Misc Device Sample\n");
@@ -205,7 +205,11 @@ impl MiscDevice for RustMiscDevice {
         )
     }
 
-    fn read_iter(mut kiocb: Kiocb<'_, Self::File>, iov: &mut IovIterDest<'_>) -> Result<usize> {
+    fn read_iter(
+        _misc: &MiscDeviceRegistration<Self>,
+        mut kiocb: Kiocb<'_, Self::File>,
+        iov: &mut IovIterDest<'_>,
+    ) -> Result<usize> {
         let me = kiocb.file();
         dev_info!(me.dev, "Reading from Rust Misc Device Sample\n");
 
@@ -216,7 +220,11 @@ impl MiscDevice for RustMiscDevice {
         Ok(read)
     }
 
-    fn write_iter(mut kiocb: Kiocb<'_, Self::File>, iov: &mut IovIterSource<'_>) -> Result<usize> {
+    fn write_iter(
+        _misc: &MiscDeviceRegistration<Self>,
+        mut kiocb: Kiocb<'_, Self::File>,
+        iov: &mut IovIterSource<'_>,
+    ) -> Result<usize> {
         let me = kiocb.file();
         dev_info!(me.dev, "Writing to Rust Misc Device Sample\n");
 
@@ -232,7 +240,13 @@ impl MiscDevice for RustMiscDevice {
         Ok(len)
     }
 
-    fn ioctl(me: Pin<&RustMiscDeviceFile>, _file: &File, cmd: u32, arg: usize) -> Result<isize> {
+    fn ioctl(
+        _misc: &MiscDeviceRegistration<Self>,
+        me: Pin<&RustMiscDeviceFile>,
+        _file: &File,
+        cmd: u32,
+        arg: usize,
+    ) -> Result<isize> {
         dev_info!(me.dev, "IOCTLing Rust Misc Device Sample\n");
 
         // Treat the ioctl argument as a user pointer.
