@@ -9,8 +9,6 @@
  * space can use to issue these commands.
  */
 
-#include <linux/file.h>
-#include <linux/fs.h>
 #include <linux/interrupt.h>
 #include <linux/hw_random.h>
 #include <linux/miscdevice.h>
@@ -63,11 +61,6 @@ static const struct virtio_device_id id_table[] = {
 	{ VIRTIO_ID_NITRO_SEC_MOD, VIRTIO_DEV_ANY_ID },
 	{ }
 };
-
-static struct nsm *file_to_nsm(struct file *file)
-{
-	return container_of(file->private_data, struct nsm, misc);
-}
 
 static struct nsm *hwrng_to_nsm(struct hwrng *rng)
 {
@@ -352,11 +345,11 @@ out:
 	return rc;
 }
 
-static long nsm_dev_ioctl(struct file *file, unsigned int cmd,
-	unsigned long arg)
+static long nsm_dev_ioctl(struct miscdevice *misc, struct misc_file *file,
+			  unsigned int cmd, unsigned long arg)
 {
+	struct nsm *nsm = container_of(misc, struct nsm, misc);
 	void __user *argp = u64_to_user_ptr((u64)arg);
-	struct nsm *nsm = file_to_nsm(file);
 	struct nsm_raw raw;
 	int r = 0;
 
@@ -413,10 +406,9 @@ static int nsm_device_init_vq(struct virtio_device *vdev)
 	return 0;
 }
 
-static const struct file_operations nsm_dev_fops = {
-	.owner = THIS_MODULE,
-	.unlocked_ioctl = nsm_dev_ioctl,
-	.compat_ioctl = compat_ptr_ioctl,
+static const struct misc_ops nsm_dev_ops = {
+	.ioctl = nsm_dev_ioctl,
+	.compat_ioctl = misc_compat_ptr_ioctl,
 };
 
 /* Handler for probing the NSM device */
@@ -460,7 +452,7 @@ static int nsm_device_probe(struct virtio_device *vdev)
 	nsm->misc = (struct miscdevice) {
 		.minor	= MISC_DYNAMIC_MINOR,
 		.name	= "nsm",
-		.fops	= &nsm_dev_fops,
+		.ops	= &nsm_dev_ops,
 		.mode	= 0666,
 	};
 
@@ -486,10 +478,10 @@ static void nsm_device_remove(struct virtio_device *vdev)
 {
 	struct nsm *nsm = vdev->priv;
 
+	misc_deregister(&nsm->misc);
 	hwrng_unregister(&nsm->hwrng);
 
 	vdev->config->del_vqs(vdev);
-	misc_deregister(&nsm->misc);
 }
 
 /* NSM device configuration structure */
