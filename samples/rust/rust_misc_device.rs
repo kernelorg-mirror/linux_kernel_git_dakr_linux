@@ -144,7 +144,7 @@ module! {
 #[pin_data]
 struct RustMiscDeviceModule {
     #[pin]
-    _miscdev: MiscDeviceRegistration<RustMiscDevice>,
+    _miscdev: MiscDeviceRegistration<'static, RustMiscDevice>,
 }
 
 impl kernel::InPlaceModule for RustMiscDeviceModule {
@@ -184,7 +184,10 @@ struct RustMiscDeviceFile {
 impl MiscDevice for RustMiscDevice {
     type File<'a> = Pin<KBox<RustMiscDeviceFile>>;
 
-    fn open<'a>(misc: &'a MiscDeviceRegistration<Self>, _file: &File) -> Result<Self::File<'a>> {
+    fn open<'a>(
+        misc: &'a MiscDeviceRegistration<'_, Self>,
+        _file: &File,
+    ) -> Result<Self::File<'a>> {
         let dev = ARef::from(misc.device());
 
         dev_info!(dev, "Opening Rust Misc Device Sample\n");
@@ -204,7 +207,7 @@ impl MiscDevice for RustMiscDevice {
     }
 
     fn read_iter<'a>(
-        _misc: &MiscDeviceRegistration<Self>,
+        _misc: &MiscDeviceRegistration<'_, Self>,
         mut kiocb: Kiocb<'_, Self::File<'a>>,
         iov: &mut IovIterDest<'_>,
     ) -> Result<usize>
@@ -222,7 +225,7 @@ impl MiscDevice for RustMiscDevice {
     }
 
     fn write_iter<'a>(
-        _misc: &MiscDeviceRegistration<Self>,
+        _misc: &MiscDeviceRegistration<'_, Self>,
         mut kiocb: Kiocb<'_, Self::File<'a>>,
         iov: &mut IovIterSource<'_>,
     ) -> Result<usize>
@@ -245,7 +248,7 @@ impl MiscDevice for RustMiscDevice {
     }
 
     fn ioctl<'a>(
-        _misc: &MiscDeviceRegistration<Self>,
+        _misc: &MiscDeviceRegistration<'_, Self>,
         me: Pin<&RustMiscDeviceFile>,
         _file: &File,
         cmd: u32,

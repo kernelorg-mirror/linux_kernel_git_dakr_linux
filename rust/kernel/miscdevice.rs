@@ -11,7 +11,10 @@
 use crate::{
     bindings,
     container_of,
-    device::Device,
+    device::{
+        Bound,
+        Device, //
+    },
     error::to_result,
     fs::{
         File,
@@ -36,28 +39,45 @@ use core::{
 
 /// Options for creating a misc device.
 #[derive(Copy, Clone)]
-pub struct MiscDeviceOptions {
+pub struct MiscDeviceOptions<'a> {
     /// The name of the miscdevice.
     name: &'static CStr,
+    /// The parent device, if any.
+    parent: Option<&'a Device<Bound>>,
 }
 
-impl MiscDeviceOptions {
-    /// Create options for a misc device with the given name.
+impl<'a> MiscDeviceOptions<'a> {
+    /// Create options for a misc device without a parent.
     pub const fn new(name: &'static CStr) -> Self {
-        Self { name }
+        Self { name, parent: None }
+    }
+
+    /// Create options for a misc device with the given parent.
+    pub fn new_with_parent(name: &'static CStr, parent: &'a Device<Bound>) -> Self {
+        Self {
+            name,
+            parent: Some(parent),
+        }
     }
 
     /// Create a raw `struct miscdev` ready for registration.
-    pub const fn into_raw<T: MiscDevice>(self) -> bindings::miscdevice {
+    ///
+    /// This does not take a reference to the parent device.
+    pub fn into_raw<T: MiscDevice>(self) -> bindings::miscdevice {
         let mut result: bindings::miscdevice = pin_init::zeroed();
         result.minor = bindings::MISC_DYNAMIC_MINOR as ffi::c_int;
-        result.name = crate::str::as_char_ptr_in_const_context(self.name);
+        result.name = self.name.as_char_ptr();
         result.ops = MiscdeviceVTable::<T>::build();
+        if let Some(parent) = self.parent {
+            result.parent = parent.as_raw();
+        }
         result
     }
 }
 
 /// A registration of a miscdevice.
+///
+/// If the misc device has a parent, `'a` ties the registration to the parent's driver binding.
 ///
 /// # Invariants
 ///
@@ -70,37 +90,36 @@ impl MiscDeviceOptions {
 ///   [`MiscDeviceOptions::into_raw`].
 #[repr(C)]
 #[pin_data(PinnedDrop)]
-pub struct MiscDeviceRegistration<T> {
+pub struct MiscDeviceRegistration<'a, T> {
     #[pin]
     inner: Opaque<bindings::miscdevice>,
     #[pin]
     #[borrowed]
     data: T,
+    _parent: PhantomData<&'a Device<Bound>>,
 }
 
 // SAFETY: It is allowed to call `misc_deregister` on a different thread from where you called
 // `misc_register`, and `T` is `Send`.
-unsafe impl<T: Send> Send for MiscDeviceRegistration<T> {}
+unsafe impl<T: Send> Send for MiscDeviceRegistration<'_, T> {}
 // SAFETY: All `&self` methods on this type are written to ensure that it is safe to call them in
 // parallel, and `T` is `Sync`.
-unsafe impl<T: Sync> Sync for MiscDeviceRegistration<T> {}
+unsafe impl<T: Sync> Sync for MiscDeviceRegistration<'_, T> {}
 
-impl<T: MiscDevice> MiscDeviceRegistration<T> {
+impl<'a, T: MiscDevice> MiscDeviceRegistration<'a, T> {
     /// Register a misc device.
     ///
     /// # Safety
     ///
     /// The caller must not `mem::forget()` the returned [`MiscDeviceRegistration`] or otherwise
     /// prevent its [`Drop`] implementation from running.
-    pub unsafe fn register<'a>(
-        opts: MiscDeviceOptions,
-        data: impl PinInit<T, Error> + 'a,
-    ) -> impl PinInit<Self, Error> + 'a
-    where
-        T: 'a,
-    {
+    pub unsafe fn register(
+        opts: MiscDeviceOptions<'a>,
+        data: impl PinInit<T, Error>,
+    ) -> impl PinInit<Self, Error> {
         try_pin_init!(Self {
             data <- data,
+            _parent: PhantomData,
             inner <- Opaque::try_ffi_init(move |slot: *mut bindings::miscdevice| {
                 // SAFETY: The initializer can write to the provided `slot`.
                 unsafe { slot.write(opts.into_raw::<T>()) };
@@ -108,6 +127,7 @@ impl<T: MiscDevice> MiscDeviceRegistration<T> {
                 // SAFETY: We just wrote the misc device options to the slot. The miscdevice will
                 // get unregistered before `slot` is deallocated because the memory is pinned and
                 // the caller guarantees that the destructor of this type will run.
+                // `_parent` ensures that any parent stays bound until deregistration.
                 //
                 // The `data` field is already initialized and `T: Sync` permits shared access
                 // from callbacks. `misc_deregister` in `PinnedDrop::drop` ensures all callbacks
@@ -127,7 +147,7 @@ impl<T: MiscDevice> MiscDeviceRegistration<T> {
     /// `reg_desc` must be the registration descriptor passed to a `misc_ops` callback for
     /// `T`. The borrow must end when the callback returns, except that `open` may let the
     /// file data borrow the registration until the corresponding `close` returns.
-    unsafe fn from_raw<'a>(reg_desc: *mut bindings::miscdevice) -> &'a Self {
+    unsafe fn from_raw(reg_desc: *mut bindings::miscdevice) -> &'a Self {
         let ptr = Opaque::cast_from(reg_desc);
         // SAFETY: `reg_desc` points to the pinned `inner` field of `Self`. The misc core
         // finishes all callbacks before `data` is dropped and `T: Sync` permits shared access.
@@ -147,7 +167,7 @@ impl<T: MiscDevice> MiscDeviceRegistration<T> {
     }
 }
 
-impl<T> Deref for MiscDeviceRegistration<T> {
+impl<T> Deref for MiscDeviceRegistration<'_, T> {
     type Target = T;
     #[inline]
     fn deref(&self) -> &T {
@@ -156,7 +176,7 @@ impl<T> Deref for MiscDeviceRegistration<T> {
 }
 
 #[pinned_drop]
-impl<T> PinnedDrop for MiscDeviceRegistration<T> {
+impl<T> PinnedDrop for MiscDeviceRegistration<'_, T> {
     fn drop(self: Pin<&mut Self>) {
         // SAFETY: We know that the device is registered by the type invariants.
         unsafe { bindings::misc_deregister(self.inner.get()) };
@@ -185,11 +205,14 @@ pub trait MiscDevice: Sized + Sync {
     /// Called when the misc device is opened.
     ///
     /// The returned pointer will be stored as the private data for the file.
-    fn open<'a>(_misc: &'a MiscDeviceRegistration<Self>, _file: &File) -> Result<Self::File<'a>>;
+    fn open<'a>(
+        _misc: &'a MiscDeviceRegistration<'_, Self>,
+        _file: &File,
+    ) -> Result<Self::File<'a>>;
 
     /// Called once per successful [`Self::open`] on final file release or device deregistration,
     /// whichever happens first. The underlying [`File`] may already have been released.
-    fn close<'a>(_misc: &MiscDeviceRegistration<Self>, data: Self::File<'a>)
+    fn close<'a>(_misc: &MiscDeviceRegistration<'_, Self>, data: Self::File<'a>)
     where
         Self: 'a,
     {
@@ -206,7 +229,7 @@ pub trait MiscDevice: Sized + Sync {
     /// `vma`.
     #[optional]
     fn mmap<'a>(
-        _misc: &MiscDeviceRegistration<Self>,
+        _misc: &MiscDeviceRegistration<'_, Self>,
         _data: <Self::File<'a> as ForeignOwnable>::Borrowed<'_>,
         _file: &File,
         _vma: &VmaNew,
@@ -217,7 +240,7 @@ pub trait MiscDevice: Sized + Sync {
     /// Read from this miscdevice.
     #[optional]
     fn read_iter<'a>(
-        _misc: &MiscDeviceRegistration<Self>,
+        _misc: &MiscDeviceRegistration<'_, Self>,
         _kiocb: Kiocb<'_, Self::File<'a>>,
         _iov: &mut IovIterDest<'_>,
     ) -> Result<usize>
@@ -227,7 +250,7 @@ pub trait MiscDevice: Sized + Sync {
     /// Write to this miscdevice.
     #[optional]
     fn write_iter<'a>(
-        _misc: &MiscDeviceRegistration<Self>,
+        _misc: &MiscDeviceRegistration<'_, Self>,
         _kiocb: Kiocb<'_, Self::File<'a>>,
         _iov: &mut IovIterSource<'_>,
     ) -> Result<usize>
@@ -241,7 +264,7 @@ pub trait MiscDevice: Sized + Sync {
     /// [`kernel::ioctl`]: mod@crate::ioctl
     #[optional]
     fn ioctl<'a>(
-        _misc: &MiscDeviceRegistration<Self>,
+        _misc: &MiscDeviceRegistration<'_, Self>,
         _data: <Self::File<'a> as ForeignOwnable>::Borrowed<'_>,
         _file: &File,
         _cmd: u32,
@@ -260,7 +283,7 @@ pub trait MiscDevice: Sized + Sync {
     #[cfg(CONFIG_COMPAT)]
     #[optional]
     fn compat_ioctl<'a>(
-        _misc: &MiscDeviceRegistration<Self>,
+        _misc: &MiscDeviceRegistration<'_, Self>,
         _data: <Self::File<'a> as ForeignOwnable>::Borrowed<'_>,
         _file: &File,
         _cmd: u32,
@@ -272,7 +295,7 @@ pub trait MiscDevice: Sized + Sync {
     /// Show info for this fd.
     #[optional]
     fn show_fdinfo<'a>(
-        _misc: &MiscDeviceRegistration<Self>,
+        _misc: &MiscDeviceRegistration<'_, Self>,
         _data: <Self::File<'a> as ForeignOwnable>::Borrowed<'_>,
         _m: &SeqFile,
         _file: &File,
