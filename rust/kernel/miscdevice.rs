@@ -113,7 +113,7 @@ impl<'a, T: MiscDevice> MiscDeviceRegistration<'a, T> {
     ///
     /// The caller must not `mem::forget()` the returned [`MiscDeviceRegistration`] or otherwise
     /// prevent its [`Drop`] implementation from running.
-    pub unsafe fn register(
+    pub unsafe fn new(
         opts: MiscDeviceOptions<'a>,
         data: impl PinInit<T, Error>,
     ) -> impl PinInit<Self, Error> {
