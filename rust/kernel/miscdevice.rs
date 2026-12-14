@@ -69,6 +69,7 @@ pub struct MiscDeviceRegistration<T> {
     #[pin]
     inner: Opaque<bindings::miscdevice>,
     #[pin]
+    #[borrowed]
     data: T,
 }
 
@@ -114,12 +115,13 @@ impl<T: MiscDevice> MiscDeviceRegistration<T> {
         })
     }
 
-    /// Borrows the registration for the duration of a misc device callback.
+    /// Borrows the registration from a misc device callback.
     ///
     /// # Safety
     ///
     /// `reg_desc` must be the registration descriptor passed to a `misc_ops` callback for
-    /// `T`, and `'a` must not outlive that callback.
+    /// `T`. The borrow must end when the callback returns, except that `open` may let the
+    /// file data borrow the registration until the corresponding `close` returns.
     unsafe fn from_raw<'a>(reg_desc: *mut bindings::miscdevice) -> &'a Self {
         let ptr = Opaque::cast_from(reg_desc);
         // SAFETY: `reg_desc` points to the pinned `inner` field of `Self`. The misc core
@@ -166,17 +168,26 @@ pub trait MiscDevice: Sized + Sync {
     ///
     /// This type must be pointer-sized, so it will usually be a [`KBox`] or [`Arc`].
     ///
+    /// The file data may borrow from the registration for `'a`. The misc core calls
+    /// [`Self::close`] before the registration data is dropped, even if the file
+    /// remains open during deregistration.
+    ///
     /// [`Arc`]: crate::sync::Arc
-    type File: ForeignOwnable + Send + Sync + 'static;
+    type File<'a>: ForeignOwnable + Send + Sync + 'a
+    where
+        Self: 'a;
 
     /// Called when the misc device is opened.
     ///
     /// The returned pointer will be stored as the private data for the file.
-    fn open(_misc: &MiscDeviceRegistration<Self>, _file: &File) -> Result<Self::File>;
+    fn open<'a>(_misc: &'a MiscDeviceRegistration<Self>, _file: &File) -> Result<Self::File<'a>>;
 
     /// Called once per successful [`Self::open`] on final file release or device deregistration,
     /// whichever happens first. The underlying [`File`] may already have been released.
-    fn close(_misc: &MiscDeviceRegistration<Self>, data: Self::File) {
+    fn close<'a>(_misc: &MiscDeviceRegistration<Self>, data: Self::File<'a>)
+    where
+        Self: 'a,
+    {
         drop(data);
     }
 
@@ -189,28 +200,34 @@ pub trait MiscDevice: Sized + Sync {
     /// error, the kernel will complete initialization of the VMA according to the properties of
     /// `vma`.
     #[optional]
-    fn mmap(
+    fn mmap<'a>(
         _misc: &MiscDeviceRegistration<Self>,
-        _data: <Self::File as ForeignOwnable>::Borrowed<'_>,
+        _data: <Self::File<'a> as ForeignOwnable>::Borrowed<'_>,
         _file: &File,
         _vma: &VmaNew,
-    ) -> Result;
+    ) -> Result
+    where
+        Self: 'a;
 
     /// Read from this miscdevice.
     #[optional]
-    fn read_iter(
+    fn read_iter<'a>(
         _misc: &MiscDeviceRegistration<Self>,
-        _kiocb: Kiocb<'_, Self::File>,
+        _kiocb: Kiocb<'_, Self::File<'a>>,
         _iov: &mut IovIterDest<'_>,
-    ) -> Result<usize>;
+    ) -> Result<usize>
+    where
+        Self: 'a;
 
     /// Write to this miscdevice.
     #[optional]
-    fn write_iter(
+    fn write_iter<'a>(
         _misc: &MiscDeviceRegistration<Self>,
-        _kiocb: Kiocb<'_, Self::File>,
+        _kiocb: Kiocb<'_, Self::File<'a>>,
         _iov: &mut IovIterSource<'_>,
-    ) -> Result<usize>;
+    ) -> Result<usize>
+    where
+        Self: 'a;
 
     /// Handler for ioctls.
     ///
@@ -218,13 +235,15 @@ pub trait MiscDevice: Sized + Sync {
     ///
     /// [`kernel::ioctl`]: mod@crate::ioctl
     #[optional]
-    fn ioctl(
+    fn ioctl<'a>(
         _misc: &MiscDeviceRegistration<Self>,
-        _data: <Self::File as ForeignOwnable>::Borrowed<'_>,
+        _data: <Self::File<'a> as ForeignOwnable>::Borrowed<'_>,
         _file: &File,
         _cmd: u32,
         _arg: usize,
-    ) -> Result<isize>;
+    ) -> Result<isize>
+    where
+        Self: 'a;
 
     /// Handler for ioctls.
     ///
@@ -235,22 +254,25 @@ pub trait MiscDevice: Sized + Sync {
     /// or takes a pointer to data with the same layout in both ABIs.
     #[cfg(CONFIG_COMPAT)]
     #[optional]
-    fn compat_ioctl(
+    fn compat_ioctl<'a>(
         _misc: &MiscDeviceRegistration<Self>,
-        _data: <Self::File as ForeignOwnable>::Borrowed<'_>,
+        _data: <Self::File<'a> as ForeignOwnable>::Borrowed<'_>,
         _file: &File,
         _cmd: u32,
         _arg: usize,
-    ) -> Result<isize>;
+    ) -> Result<isize>
+    where
+        Self: 'a;
 
     /// Show info for this fd.
     #[optional]
-    fn show_fdinfo(
+    fn show_fdinfo<'a>(
         _misc: &MiscDeviceRegistration<Self>,
-        _data: <Self::File as ForeignOwnable>::Borrowed<'_>,
+        _data: <Self::File<'a> as ForeignOwnable>::Borrowed<'_>,
         _m: &SeqFile,
         _file: &File,
-    );
+    ) where
+        Self: 'a;
 }
 
 /// The `struct misc_ops` callbacks for a Rust miscdevice.
@@ -273,7 +295,8 @@ impl<T: MiscDevice> MiscdeviceVTable<T> {
             return ret;
         }
 
-        // SAFETY: The misc core keeps the registration alive for this callback.
+        // SAFETY: On success, the misc core calls `close` before `misc_deregister` returns,
+        // so the file data can borrow the pinned registration until `close` returns.
         let misc = unsafe { MiscDeviceRegistration::from_raw(reg_desc) };
 
         // SAFETY:
@@ -364,9 +387,15 @@ impl<T: MiscDevice> MiscdeviceVTable<T> {
     ///
     /// For the duration of `'a`, `mfile` must be in a callback after a successful `Self::open`
     /// and before `Self::close`. Any active `fdget_pos` calls on the file must hold `f_pos_lock`.
-    unsafe fn borrow_file<'a>(
+    ///
+    /// The caller must pass the file data to a callback generic over `'reg`, since
+    /// `T::File<'reg>` may be invariant in the lifetime of the registration borrow.
+    unsafe fn borrow_file<'a, 'reg: 'a>(
         mfile: *mut bindings::misc_file,
-    ) -> (<T::File as ForeignOwnable>::Borrowed<'a>, &'a File) {
+    ) -> (<T::File<'reg> as ForeignOwnable>::Borrowed<'a>, &'a File)
+    where
+        T: 'reg,
+    {
         // SAFETY: `open` stored the result of `into_foreign` in `driver_priv` and the misc
         // core waits for this callback to finish before invoking `close`.
         let data = unsafe { T::File::borrow((*mfile).driver_priv) };
