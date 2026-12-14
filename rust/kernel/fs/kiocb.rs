@@ -16,7 +16,8 @@ use kernel::{
 
 struct FileData<'a, T> {
     ptr: NonNull<c_void>,
-    _p: PhantomData<&'a T>,
+    // `Kiocb::file()` must borrow the pointer with the same type that produced it.
+    _p: PhantomData<fn(T) -> &'a T>,
 }
 
 /// Wrapper for the kernel's `struct kiocb`.
