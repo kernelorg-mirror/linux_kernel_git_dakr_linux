@@ -44,20 +44,33 @@ pub struct MiscDeviceOptions<'a> {
     name: &'static CStr,
     /// The parent device, if any.
     parent: Option<&'a Device<Bound>>,
+    /// Optional instance ID appended to the device name.
+    id: Option<u32>,
 }
 
 impl<'a> MiscDeviceOptions<'a> {
     /// Create options for a misc device without a parent.
     pub const fn new(name: &'static CStr) -> Self {
-        Self { name, parent: None }
+        Self {
+            name,
+            parent: None,
+            id: None,
+        }
     }
 
     /// Create options for a misc device with the given parent.
     pub fn new_with_parent(name: &'static CStr, parent: &'a Device<Bound>) -> Self {
         Self {
-            name,
             parent: Some(parent),
+            ..Self::new(name)
         }
+    }
+
+    /// Append the decimal instance ID to the device name at registration.
+    #[must_use]
+    pub const fn with_id(mut self, id: u32) -> Self {
+        self.id = Some(id);
+        self
     }
 
     /// Create a raw `struct miscdev` ready for registration.
@@ -70,6 +83,10 @@ impl<'a> MiscDeviceOptions<'a> {
         result.ops = MiscdeviceVTable::<T>::build();
         if let Some(parent) = self.parent {
             result.parent = parent.as_raw();
+        }
+        if let Some(id) = self.id {
+            // SAFETY: `result` is a valid, unregistered misc device exclusively owned here.
+            unsafe { bindings::miscdevice_set_id(&mut result, id) };
         }
         result
     }
