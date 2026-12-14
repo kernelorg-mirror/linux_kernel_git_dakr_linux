@@ -151,9 +151,7 @@ impl kernel::InPlaceModule for RustMiscDeviceModule {
     fn init(_module: &'static ThisModule) -> impl PinInit<Self, Error> {
         pr_info!("Initialising Rust Misc Device Sample\n");
 
-        let options = MiscDeviceOptions {
-            name: c"rust-misc-device",
-        };
+        let options = MiscDeviceOptions::new(c"rust-misc-device");
 
         try_pin_init!(Self {
             // SAFETY: `_miscdev` is stored in `RustMiscDeviceModule` and dropped when the module

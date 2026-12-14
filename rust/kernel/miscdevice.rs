@@ -38,10 +38,15 @@ use core::{
 #[derive(Copy, Clone)]
 pub struct MiscDeviceOptions {
     /// The name of the miscdevice.
-    pub name: &'static CStr,
+    name: &'static CStr,
 }
 
 impl MiscDeviceOptions {
+    /// Create options for a misc device with the given name.
+    pub const fn new(name: &'static CStr) -> Self {
+        Self { name }
+    }
+
     /// Create a raw `struct miscdev` ready for registration.
     pub const fn into_raw<T: MiscDevice>(self) -> bindings::miscdevice {
         let mut result: bindings::miscdevice = pin_init::zeroed();
