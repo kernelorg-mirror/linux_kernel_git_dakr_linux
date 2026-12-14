@@ -100,8 +100,27 @@ struct miscdevice {
 	const struct attribute_group **groups;
 	const char *nodename;
 	umode_t mode;
+	struct {
+		bool present;
+		u32 value;
+	} id;
 	const struct misc_ops *ops;
 };
+
+/**
+ * miscdevice_set_id - set the instance ID of a misc device
+ * @misc: registration descriptor
+ * @id: driver-assigned instance ID
+ *
+ * Call before misc_register() to append @id in decimal to the device name.
+ * The ID is independent of the minor number. An explicit nodename is
+ * unaffected.
+ */
+static inline void miscdevice_set_id(struct miscdevice *misc, u32 id)
+{
+	misc->id.value = id;
+	misc->id.present = true;
+}
 
 /**
  * struct misc_file - core-owned per-open context for misc_ops

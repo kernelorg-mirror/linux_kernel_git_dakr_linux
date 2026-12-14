@@ -122,7 +122,10 @@ static int misc_seq_show(struct seq_file *seq, void *v)
 {
 	const struct miscdevice *p = list_entry(v, struct miscdevice, list);
 
-	seq_printf(seq, "%3i %s\n", p->minor, p->name ? p->name : "");
+	seq_printf(seq, "%3i %s", p->minor, p->name ? p->name : "");
+	if (p->id.present)
+		seq_printf(seq, "%u", p->id.value);
+	seq_putc(seq, '\n');
 	return 0;
 }
 
@@ -474,7 +477,10 @@ static struct device *misc_device_create(struct miscdevice *misc)
 	mdev->dev.release = misc->ops ? misc_device_release : misc_device_release_legacy;
 	dev_set_drvdata(&mdev->dev, misc);
 
-	err = dev_set_name(&mdev->dev, "%s", misc->name);
+	if (misc->id.present)
+		err = dev_set_name(&mdev->dev, "%s%u", misc->name, misc->id.value);
+	else
+		err = dev_set_name(&mdev->dev, "%s", misc->name);
 	if (err)
 		goto err_put_device;
 

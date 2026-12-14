@@ -5,4 +5,4 @@ Miscellaneous Devices
    :export:
 
 .. kernel-doc:: include/linux/miscdevice.h
-   :identifiers: misc_file misc_ops
+   :identifiers: miscdevice_set_id misc_file misc_ops
