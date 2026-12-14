@@ -6,7 +6,13 @@ use kernel::{
         Bound,
         Core, //
     },
+    fs::File,
     io::resource,
+    miscdevice::{
+        MiscDevice,
+        MiscDeviceOptions,
+        MiscDeviceRegistration, //
+    },
     pci,
     pci::{
         Class,
@@ -27,13 +33,32 @@ use crate::{
     gpu::Gpu, //
 };
 
-/// Counter for generating unique auxiliary device IDs.
-static AUXILIARY_ID_COUNTER: Atomic<u32> = Atomic::new(0);
+/// Counter for generating per-GPU IDs shared by the auxiliary and misc devices.
+static DEVICE_ID_COUNTER: Atomic<u32> = Atomic::new(0);
+
+struct NovaMisc<'bound> {
+    _pdev: &'bound pci::Device<Bound>,
+}
+
+#[vtable]
+impl MiscDevice for NovaMisc<'_> {
+    type File<'a>
+        = ()
+    where
+        Self: 'a;
+
+    fn open(_misc: &MiscDeviceRegistration<'_, Self>, _file: &File) -> Result<()> {
+        Ok(())
+    }
+}
 
 #[pin_data]
 pub(crate) struct NovaCore<'bound> {
+    #[pin]
+    _misc: MiscDeviceRegistration<'bound, NovaMisc<'bound>>,
     #[allow(clippy::type_complexity)]
     _reg: auxiliary::Registration<'bound, ForLt!(NovaCoreApi<'_>)>,
+    id: u32,
     #[pin]
     pub(crate) gpu: Gpu<'bound>,
     bar: pci::Bar<'bound, BAR0_SIZE>,
@@ -143,6 +168,9 @@ impl pci::Driver for NovaCoreDriver {
                 Ok(())
             }),
 
+            // TODO[XARR]: Use XArray or IDA to recycle IDs.
+            id: DEVICE_ID_COUNTER.fetch_add(1, Relaxed),
+
             _reg: {
                 // TODO: Use `&gpu` self-referential pin-init syntax once available.
                 //
@@ -160,14 +188,19 @@ impl pci::Driver for NovaCoreDriver {
                     auxiliary::Registration::new_with_lt(
                         pdev.as_ref(),
                         c"nova-drm",
-                        // TODO[XARR]: Use XArray or perhaps IDA for proper ID
-                        // allocation/recycling. For now, use a simple atomic counter that
-                        // never recycles IDs.
-                        AUXILIARY_ID_COUNTER.fetch_add(1, Relaxed),
+                        *id,
                         crate::MODULE_NAME,
                         NovaCoreApi { gpu, pdev },
                     )?
                 }
+            },
+
+            _misc <- {
+                let options = MiscDeviceOptions::new_with_parent(crate::MODULE_NAME, pdev.as_ref())
+                    .with_id(*id);
+
+                // SAFETY: PCI unbind drops `NovaCore` before the module can be unloaded.
+                unsafe { MiscDeviceRegistration::new(options, Ok(NovaMisc { _pdev: pdev })) }
             },
         })
     }
